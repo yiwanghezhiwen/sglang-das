@@ -75,6 +75,10 @@ class Spec(msgspec.Struct):
         Optional[int],
         "DFLASH only. Block size (verify window length). Alias of --speculative-num-draft-tokens for DFLASH.",
     ] = None
+    speculative_dfly_block_size: A[
+        Optional[int],
+        "DFLY only. Block size (verify window length). Alias of --speculative-num-draft-tokens for DFLY.",
+    ] = None
     speculative_domino_candidate_pool_size: A[
         int,
         "Domino only. Size of the approximate block-shared base-logit candidate pool. Set to 0 to score the full vocabulary.",

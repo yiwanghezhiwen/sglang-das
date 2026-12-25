@@ -562,6 +562,30 @@ def _handle_dflash(server_args: ServerArgs) -> None:
         )
 
 
+def _handle_dfly(server_args: ServerArgs) -> None:
+    cfg = resolving_view(server_args)
+    if cfg.speculative_eagle_topk is None or int(cfg.speculative_eagle_topk) != 1:
+        declare_resolution(server_args, '_handle_dfly', speculative_eagle_topk=1)
+    if cfg.speculative_num_steps is None or int(cfg.speculative_num_steps) != 1:
+        declare_resolution(server_args, '_handle_dfly', speculative_num_steps=1)
+    block_size = cfg.speculative_dfly_block_size
+    if block_size is None:
+        block_size = cfg.speculative_num_draft_tokens
+    if block_size is None:
+        block_size = 6
+    if block_size < 2:
+        raise ValueError("DFLY requires at least two verify tokens")
+    declare_resolution(
+        server_args,
+        '_handle_dfly',
+        speculative_num_draft_tokens=int(block_size),
+    )
+    if cfg.enable_mixed_chunk:
+        declare_resolution(server_args, '_handle_dfly', enable_mixed_chunk=False)
+    if cfg.max_running_requests is None:
+        declare_resolution(server_args, '_handle_dfly', max_running_requests=48)
+
+
 def _handle_uno(server_args: ServerArgs) -> None:
     cfg = resolving_view(server_args)
 

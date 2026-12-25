@@ -53,7 +53,7 @@ def configure_aux_hidden_state_capture(
     """
     if eagle_use_aux_hidden_state:
         model.set_eagle3_layers_to_capture(eagle_aux_hidden_state_layer_ids)
-    if dflash_use_aux_hidden_state:
+    if dflash_use_aux_hidden_state and getattr(model, "dfly", None) is None:
         if is_dspark and hasattr(model, "set_dspark_layers_to_capture"):
             model.set_dspark_layers_to_capture(dflash_target_layer_ids)
         elif hasattr(model, "set_dflash_layers_to_capture"):
