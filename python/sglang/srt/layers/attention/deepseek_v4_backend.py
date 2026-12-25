@@ -581,6 +581,80 @@ def _dense_fp4_mqa_logits(
     return fn(q_fp4, kv_fp4, weights, ks, ke, False, max_seqlen_k)
 
 
+# Adapted from GPUWorks (Copyright 2026 The GPUWorks Authors, Apache-2.0).
+def _gfx928_dense_logits(q, kv_fp4, weights, ks, ke, width):
+    """Map each window to the native LightOp FP4 pages, retaining a row-local output."""
+    from lightop import op
+    from sglang.kernels.ops.attention.dsv4.fp4_indexer import (
+        quantize_fp4_indexer_tensor,
+    )
+
+    query, _ = q
+    k, scale = kv_fp4
+    rows, heads, _ = query.shape
+    if not rows or not width or not k.shape[0]:
+        return weights.new_full((rows, width), -torch.inf)
+    # HCU query projection already rounds to the FP4 grid.
+    packed, qsf = quantize_fp4_indexer_tensor(query.flatten(0, 1), rne=True)
+    pages = (k.shape[0] + 63) // 64
+    cache = torch.zeros((pages, 64 * 68), dtype=torch.uint8, device=k.device)
+    cache[:, :4096].view(pages, 64, 64).copy_(
+        torch.nn.functional.pad(
+            k.view(torch.uint8).view(-1, 64), (0, 0, 0, pages * 64 - k.shape[0])
+        ).view(pages, 64, 64)
+    )
+    cache[:, 4096:].view(torch.int32).copy_(
+        torch.nn.functional.pad(
+            scale.view(torch.int32).view(-1),
+            (0, pages * 64 - k.shape[0]),
+            value=0x7F7F7F7F,
+        ).view(pages, 64)
+    )
+    # The first page may contain an earlier request. Only emit [ks, ke).
+    count = (width + 126) // 64
+    table = (
+        (ks[:, None] // 64 + torch.arange(count, device=k.device, dtype=torch.int32))
+        .clamp_max_(pages - 1)
+        .int()
+    )
+    offset = ks % 64
+    lens = (ke - ks + offset).clamp_min_(1).int()
+    scores = op.paged_mqa_logits_fp4(
+        packed.view(torch.uint8).view(rows, 1, heads, 64),
+        qsf.view(rows, 1, heads),
+        cache.view(pages, 64, 1, 68),
+        weights.contiguous(),
+        lens,
+        table,
+        None,
+        count * 64,
+        64,
+        None,
+    )
+    return _unpad_gfx928_logits(scores, offset, ke - ks, width)
+
+
+def _unpad_gfx928_logits(scores, offset, lengths, width):
+    """Discard tokens from adjacent requests at both ends of a page."""
+    rows = scores.shape[0]
+    result = scores.new_empty((rows, width))
+    cols = torch.arange(width, device=scores.device, dtype=torch.int32)
+    for start in range(0, rows, 256):
+        sl = slice(start, start + 256)
+        idx = offset[sl, None] + cols
+        tmp = scores[sl].gather(1, idx.long())
+        result[sl] = tmp.masked_fill(cols >= lengths[sl, None], -torch.inf)
+    return result
+
+
+def _use_gfx928_paged_prefill(device=None):
+    return (
+        _is_hcu
+        and torch.cuda.get_device_properties(device).gcnArchName.split(":")[0]
+        == "gfx928"
+    )
+
+
 def _hcu_dense_fp4_mqa_logits(
     q: Tuple[torch.Tensor, Optional[torch.Tensor]],
     kv_fp4: Tuple[torch.Tensor, torch.Tensor],
@@ -592,6 +666,11 @@ def _hcu_dense_fp4_mqa_logits(
     candidate_blocks: Optional[List[torch.Tensor]] = None,
     candidate_query_lens: Optional[List[int]] = None,
 ) -> torch.Tensor:
+    if _use_gfx928_paged_prefill(weights.device):
+        if candidate_blocks is not None:
+            raise ValueError("K100 AI paged prefill does not accept candidate blocks")
+        return _gfx928_dense_logits(q, kv_fp4, weights, ks, ke, max_seqlen_k)
+
     from lightop.attention import fp8_fp4_mqa_logits as fn
 
     if candidate_blocks is not None:
@@ -612,6 +691,8 @@ def _hcu_dense_fp4_mqa_logits(
 
 
 def _hcu_candidate_logits_available() -> bool:
+    if _use_gfx928_paged_prefill():
+        return False
     try:
         from lightop.attention import fp8_fp4_mqa_logits
     except ImportError:
