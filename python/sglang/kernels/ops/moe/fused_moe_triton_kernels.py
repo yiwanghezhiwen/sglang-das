@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import functools
+import os
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional
 
@@ -911,6 +912,77 @@ def _get_b_tma_desc_cached(B: torch.Tensor, block_n: int, block_k: int):
     return desc
 
 
+# Adapted from GPUWorks (Copyright 2026 The GPUWorks Authors, Apache-2.0).
+@triton.jit
+def _k100_route_w4a8(
+    X,
+    B,
+    SX,
+    SB,
+    IDS,
+    RW,
+    Y,
+    N: tl.constexpr,
+    K: tl.constexpr,
+    TOP: tl.constexpr,
+    E: tl.constexpr,
+    WEIGHT: tl.constexpr,
+    BN: tl.constexpr,
+    BK: tl.constexpr,
+):
+    r = tl.program_id(1)
+    n = tl.program_id(0) * BN + tl.arange(0, BN)
+    expert = tl.load(IDS + r).to(tl.int32)
+    if (expert < 0) | (expert >= E):
+        tl.store(Y + r * N + n, tl.full((BN,), 0, tl.float32))
+        return
+    row = r // TOP
+    ptr = B + (expert * N + n[:, None]) * (K // 2)
+    acc = tl.full((BN,), 0, tl.int32)
+    for off in range(0, K // 2, BK):
+        i = off + tl.arange(0, BK)
+        packed = tl.load(ptr + i[None, :], i[None, :] < K // 2, other=136)
+        x = tl.load(
+            X + row * K + off * 2 + tl.arange(0, 2 * BK),
+            off * 2 + tl.arange(0, 2 * BK) < K,
+            other=0,
+        )
+        lo, hi = tl.split(tl.reshape(x, (BK, 2)))
+        a = (packed.to(tl.int32) & 15) - 8
+        b = ((packed.to(tl.int32) >> 4) & 15) - 8
+        acc += tl.sum(a * lo[None, :].to(tl.int32) + b * hi[None, :].to(tl.int32), 1)
+    value = acc.to(tl.float32) * tl.load(SX + row).to(tl.float32)
+    value *= tl.load(SB + expert * N + n).to(tl.float32)
+    if WEIGHT:
+        value *= tl.load(RW + r)
+    tl.store(Y + r * N + n, value)
+
+
+def _use_k100_route_gemv(a, b, c, a_scale, b_scale, ids, top_k):
+    if not _is_hcu or os.environ.get("SGLANG_HCU_K100_ROUTE_GEMV") != "1":
+        return False
+    if ids.ndim != 2 or ids.shape[1] != 6 or not 0 < ids.shape[0] <= 48:
+        return False
+    if (tuple(b.shape), top_k) not in (
+        ((384, 576, 2560), 6),
+        ((384, 5120, 144), 1),
+    ):
+        return False
+    return (
+        a.is_cuda
+        and a.dtype == torch.int8
+        and b.dtype in (torch.int8, torch.uint8)
+        and c.dtype == torch.bfloat16
+        and a.shape == (ids.numel() // top_k, b.shape[2] * 2)
+        and c.numel() == ids.numel() * b.shape[1]
+        and a_scale.numel() == a.shape[0]
+        and b_scale.numel() == b.shape[0] * b.shape[1]
+        and all(t.is_contiguous() for t in (a, b, c, a_scale, b_scale))
+        and torch.cuda.get_device_properties(a.device).gcnArchName.split(":")[0]
+        == "gfx928"
+    )
+
+
 def invoke_fused_moe_kernel(
     A: torch.Tensor,
     B: torch.Tensor,
@@ -1099,6 +1171,21 @@ def invoke_fused_moe_kernel(
         assert bias is None
         if use_int4_w4a8:
             assert A_scale is not None and A_scale.ndim == 2
+            if (
+                not c_sorted
+                and not fuse_add_to_output
+                and not mask_output
+                and not lora_preserve_base
+                and topk_weights.shape == topk_ids.shape
+                and _use_k100_route_gemv(A, B, C, A_scale, B_scale, topk_ids, top_k)
+            ):
+                n, k = B.shape[1], A.shape[1]
+                bn, bk, warps = (8, 256, 4) if k == 5120 else (16, 64, 2)
+                _k100_route_w4a8[(n // bn, topk_ids.numel())](
+                    A, B, A_scale, B_scale, topk_ids.contiguous(), topk_weights.contiguous(), C,
+                    n, k, top_k, B.shape[0], mul_routed_weight, bn, bk, num_warps=warps,
+                )
+                return
         fused_moe_kernel_gptq_awq[grid](
             A,
             B,
