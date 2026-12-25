@@ -2411,7 +2411,7 @@ class DeepseekSparseAttnBackend(
                 )
 
         # Use MHA kernel if in MHA_ONE_SHOT mode
-        if self.use_mha:
+        if self.use_mha and not getattr(layer, "loop_force_mla", False):
             assert k is not None and v is not None
             assert q_rope is None, "MHA_ONE_SHOT path should not pass q_rope"
             assert layer.tp_k_head_num == layer.tp_q_head_num > 1, (
@@ -2442,7 +2442,10 @@ class DeepseekSparseAttnBackend(
             q_nope = q_all[:, :, : layer.v_head_dim]
             q_rope = q_all[:, :, layer.v_head_dim :]
 
+        is_loop_dual_bank = getattr(layer, "loop_prefix_layer_id", None) is not None
         topk_transform_method = self.get_topk_transform_method(forward_mode)
+        if is_loop_dual_bank and topk_transform_method == TopkTransformMethod.RAGGED:
+            topk_transform_method = TopkTransformMethod.PAGED
         topk_was_padded = (
             topk_indices is not None and topk_indices.shape[0] != q_nope.shape[0]
         )
@@ -2504,6 +2507,23 @@ class DeepseekSparseAttnBackend(
                     ),
                     cu_seqlens_q=metadata.cu_seqlens_q,
                 )
+
+        if is_loop_dual_bank:
+            from sglang.srt.layers.attention.dsa.hcu_dsa_loop import (
+                forward_dual_bank_hcu,
+            )
+
+            return forward_dual_bank_hcu(
+                self,
+                layer=layer,
+                forward_batch=forward_batch,
+                q_all=q_all,
+                prefix_slots=page_table_1,
+                sm_scale=layer.scaling,
+                v_head_dim=layer.v_head_dim,
+                q_nope=q_nope,
+                q_rope=q_rope,
+            )
 
         # todo hisparse: to cover more backends
         if self.hisparse_coordinator is not None:
@@ -2642,6 +2662,29 @@ class DeepseekSparseAttnBackend(
                 else:
                     kv_cache = _cat([k, k_rope], dim=-1)
 
+            if (
+                _is_hcu
+                and dsa_impl == "flashmla_sparse"
+                and attn_sink is None
+                and forward_mode.is_target_verify()
+                and q_rope is not None
+            ):
+                from sglang.srt.layers.attention.dsa.hcu_dsa_loop import (
+                    can_use_split_mla,
+                    forward_split_mla_hcu,
+                )
+
+                if forward_mode.is_target_verify() and can_use_split_mla(
+                    q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                ):
+                    return forward_split_mla_hcu(
+                        q_nope=q_nope,
+                        q_rope=q_rope,
+                        kv_a=kv_cache,
+                        idx_a=page_table_1,
+                        sm_scale=layer.scaling,
+                        v_head_dim=layer.v_head_dim,
+                    )
             if q_rope is not None:
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             skip_reused_topk_sort = (
@@ -2844,7 +2887,41 @@ class DeepseekSparseAttnBackend(
                 page_size=1,
             )
 
+        if getattr(layer, "loop_prefix_layer_id", None) is not None:
+            from sglang.srt.layers.attention.dsa.hcu_dsa_loop import (
+                forward_dual_bank_hcu,
+            )
+
+            return forward_dual_bank_hcu(
+                self,
+                layer=layer,
+                forward_batch=forward_batch,
+                q_all=q_all,
+                prefix_slots=page_table_1,
+                sm_scale=layer.scaling,
+                v_head_dim=layer.v_head_dim,
+                q_nope=q_nope,
+                q_rope=q_rope,
+            )
+
         if dsa_impl == "flashmla_sparse":
+            if _is_hcu and attn_sink is None:
+                from sglang.srt.layers.attention.dsa.hcu_dsa_loop import (
+                    can_use_split_mla,
+                    forward_split_mla_hcu,
+                )
+
+                if can_use_split_mla(
+                    q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                ):
+                    return forward_split_mla_hcu(
+                        q_nope=q_nope,
+                        q_rope=q_rope,
+                        kv_a=kv_cache,
+                        idx_a=page_table_1,
+                        sm_scale=layer.scaling,
+                        v_head_dim=layer.v_head_dim,
+                    )
             if q_rope is not None:
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             return self._forward_flashmla_sparse(
@@ -3022,7 +3099,8 @@ class DeepseekSparseAttnBackend(
         topk_length: Optional[torch.Tensor] = None,
         attn_sink: Optional[torch.Tensor] = None,
         indices_are_sorted: bool = False,
-    ) -> torch.Tensor:
+        return_lse: bool = False,
+    ):
         flash_mla_sparse_fwd = get_flashmla_op("flash_mla_sparse_fwd", is_hcu=_is_hcu)
 
         # FlashMLA sparse kernel requires num_heads to be a multiple of 64 (Hopper) or 128 (Blackwell)
@@ -3087,7 +3165,7 @@ class DeepseekSparseAttnBackend(
             )
 
         if raw_sparse_prefill_fwd is not None:
-            o, _, _ = raw_sparse_prefill_fwd(
+            o, _, lse = raw_sparse_prefill_fwd(
                 q_input,
                 kv_cache,
                 indices_input,
@@ -3097,7 +3175,7 @@ class DeepseekSparseAttnBackend(
                 topk_length,
             )
         else:
-            o, _, _ = flash_mla_sparse_fwd(
+            o, _, lse = flash_mla_sparse_fwd(
                 q=q_input,
                 kv=kv_cache,
                 indices=indices_input,
@@ -3110,7 +3188,11 @@ class DeepseekSparseAttnBackend(
         # Trim output back to original num_heads if we padded
         if need_padding:
             o = o[:, :num_heads, :]
+            if lse is not None:
+                lse = lse[:, :num_heads]
 
+        if return_lse:
+            return o, lse
         return o
 
     def q8kv8_born_fp8_q_eligible(

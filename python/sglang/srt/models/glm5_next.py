@@ -748,7 +748,7 @@ class Glm5NextDecoderLayer(nn.Module):
                 prefix=add_prefix("self_attn", prefix),
                 alt_stream=alt_stream,
                 is_nextn=is_nextn,
-                skip_rope=True,
+                skip_rope=config.qk_rope_head_dim == 0,
             )
 
         if config.q_lora_rank is None and envs.SGLANG_USE_AG_AFTER_QLORA.get():
@@ -1060,13 +1060,7 @@ class Glm5NextModel(nn.Module):
 
         self.layers, self.start_layer, self.end_layer = make_pp_layers(
             config.num_hidden_layers,
-            lambda idx, prefix: Glm5NextDecoderLayer(
-                config=config,
-                layer_id=idx,
-                quant_config=quant_config,
-                prefix=prefix,
-                alt_stream=self.alt_stream,
-            ),
+            lambda idx, prefix: self._build_layer(idx, prefix, quant_config),
             prefix=add_prefix("layers", prefix),
             stage_facts=lambda idx: Glm5NextDecoderLayer.stage_facts(config, idx),
         )
@@ -1126,6 +1120,15 @@ class Glm5NextModel(nn.Module):
             self.enable_a2a_moe = True
         else:
             self.enable_a2a_moe = False
+
+    def _build_layer(self, idx: int, prefix: str, quant_config) -> nn.Module:
+        return Glm5NextDecoderLayer(
+            config=self.config,
+            layer_id=idx,
+            quant_config=quant_config,
+            prefix=prefix,
+            alt_stream=self.alt_stream,
+        )
 
     def get_input_embeddings(self) -> torch.Tensor:
         return self.embed_tokens
@@ -1234,6 +1237,12 @@ class Glm5NextModel(nn.Module):
             return residual_batch.to_pp(hidden_states, forward_batch)
         else:
             hidden_states = residual_batch.complete_output(hidden_states, forward_batch)
+            if self.end_layer in self.layers_to_capture:
+                aux_h = self._prepare_aux_hidden_state(hidden_states)
+                if self.enable_a2a_moe and self.end_layer > self.first_k_dense_replace:
+                    group = get_parallel().attn_tp_group
+                    aux_h = group.all_gather(aux_h, dim=0)
+                aux_hidden_states.capture(aux_h, owned=False)
             if not forward_batch.forward_mode.is_idle():
                 hidden_states = residual_batch.final_norm(
                     hidden_states, forward_batch, self.norm
@@ -1291,7 +1300,7 @@ class Glm5NextForConditionalGeneration(nn.Module):
         self.logits_processor = None
         if not self.encoder_only:
             self.determine_num_fused_shared_experts()
-            self.model = Glm5NextModel(
+            self.model = self._build_model(
                 text_config, quant_config, prefix=add_prefix("model", prefix)
             )
             if self.pp_group.is_last_rank:
@@ -1570,6 +1579,9 @@ class Glm5NextForConditionalGeneration(nn.Module):
         self.model.dflash_capture = True
         # Capturing before layer k + 1 gives the completed output of layer k.
         self.model.layers_to_capture = [val + 1 for val in layer_ids]
+
+    def _build_model(self, text_config, quant_config, prefix: str) -> nn.Module:
+        return Glm5NextModel(text_config, quant_config, prefix=prefix)
 
     def pad_input_ids(self, input_ids: array, mm_inputs: MultimodalInputs) -> array:
         return pad_mm_tokens(input_ids, mm_inputs)

@@ -43,6 +43,7 @@ def _dsa_dcp_overrides(cfg: Any) -> dict:
     "PixtralForConditionalGeneration",
     "GlmMoeDsaForCausalLM",
     "Glm5NextForConditionalGeneration",
+    "GlmLoopForConditionalGeneration",
     "Glm5NextForCausalLM",
     "HYV4ForCausalLM",
     "HYV4ForCausalLMNextN",

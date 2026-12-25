@@ -34,6 +34,10 @@ try:
     from sglang.srt.models.glm5_next import Glm5NextForConditionalGeneration
 except ImportError:
     Glm5NextForConditionalGeneration = None
+try:
+    from sglang.srt.models.glm_loop import GlmLoopForConditionalGeneration
+except ImportError:
+    GlmLoopForConditionalGeneration = None
 
 logger = logging.getLogger(__name__)
 
@@ -555,6 +559,7 @@ class Glm4vImageProcessor(SGLangBaseProcessor):
             Glm4vForConditionalGeneration,
             Glm4vMoeForConditionalGeneration,
             Glm5NextForConditionalGeneration,
+            GlmLoopForConditionalGeneration,
             GlmOcrForConditionalGeneration,
         ]
         if m is not None

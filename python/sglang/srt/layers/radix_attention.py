@@ -108,6 +108,10 @@ class RadixAttention(nn.Module):
         self.pos_encoding_mode = pos_encoding_mode
         self.logit_capping_method = logit_capping_method
         self.xai_temperature_len = -1
+        self.loop_prefix_layer_id = None
+        self.loop_window = None
+        self.loop_current_bank = None
+        self.loop_force_mla = False
 
     def forward(
         self,

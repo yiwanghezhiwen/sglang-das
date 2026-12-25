@@ -329,6 +329,8 @@ def _modules_with_quant_method(model: nn.Module):
         # LoRA wrappers forward quant_method but do not own the packed params
         if isinstance(module, BaseLayerWithLoRA):
             continue
+        if getattr(module, "quantized_parameters_are_shared", False):
+            continue
         quant_method = getattr(module, "quant_method", None)
         if quant_method is not None:
             yield module, quant_method
@@ -1104,6 +1106,8 @@ class DefaultModelLoader(BaseModelLoader):
     def postprocess_weights(model, target_device):
         if QuantizedRLModelLoader.is_reload_scenario(model):
             return
+        if hasattr(model, "snapshot_shared_sources"):
+            model.snapshot_shared_sources()
         for module, quant_method in _modules_with_quant_method(model):
             # When quant methods need to process weights after loading
             # (for repacking, quantizing, etc), they expect parameters
@@ -1112,6 +1116,8 @@ class DefaultModelLoader(BaseModelLoader):
             # parameters onto device for processing and back off after.
             with device_loading_context(module, target_device):
                 quant_method.process_weights_after_loading(module)
+        if hasattr(model, "rebind_shared_parameters"):
+            model.rebind_shared_parameters()
 
     @staticmethod
     def restore_weights_before_loading(model, target_device):
@@ -1542,8 +1548,12 @@ class DummyModelLoader(BaseModelLoader):
             initialize_dummy_weights(model)
 
             post_load_weights(model)
+            if hasattr(model, "snapshot_shared_sources"):
+                model.snapshot_shared_sources()
 
             for _, module in model.named_modules():
+                if getattr(module, "quantized_parameters_are_shared", False):
+                    continue
                 quant_method = getattr(module, "quant_method", None)
                 if quant_method is not None:
                     # Skip FusedMoE layers already quantized during init (FP8 or FP4)
@@ -1553,6 +1563,8 @@ class DummyModelLoader(BaseModelLoader):
                     ):
                         continue
                     quant_method.process_weights_after_loading(module)
+            if hasattr(model, "rebind_shared_parameters"):
+                model.rebind_shared_parameters()
 
         return model.eval()
 

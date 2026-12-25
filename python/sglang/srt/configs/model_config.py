@@ -205,6 +205,8 @@ def is_deepseek_dsa(config) -> bool:
             "Glm5NextForCausalLMNextN",
             "Glm5NextForCausalLM",
             "Glm5NextForConditionalGeneration",
+            "GlmLoopForConditionalGeneration",
+            "GlmLoopForConditionalGenerationNextN",
             "LongcatFlashForCausalLM",
             "LongcatFlashForCausalLMNextN",
             "Dots3NoteForCausalLM",
@@ -996,6 +998,7 @@ class ModelConfig:
         if is_draft_model and self.hf_config.architectures[0] in (
             "Glm5NextForCausalLM",
             "Glm5NextForConditionalGeneration",
+            "GlmLoopForConditionalGeneration",
         ):
             self.hf_config.architectures[0] += "NextN"
             self.hf_text_config.architectures = list(self.hf_config.architectures)
@@ -1302,6 +1305,8 @@ class ModelConfig:
             or "Glm5NextForCausalLMNextN" in self.hf_config.architectures
             or "Glm5NextForConditionalGeneration" in self.hf_config.architectures
             or "Glm5NextForConditionalGenerationNextN" in self.hf_config.architectures
+            or "GlmLoopForConditionalGeneration" in self.hf_config.architectures
+            or "GlmLoopForConditionalGenerationNextN" in self.hf_config.architectures
             or "LongcatFlashForCausalLM" in self.hf_config.architectures
             or "LongcatFlashForCausalLMNextN" in self.hf_config.architectures
             or "HYV4ForCausalLM" in self.hf_config.architectures
@@ -1434,6 +1439,8 @@ class ModelConfig:
             or "Glm5NextForCausalLM" in self.hf_config.architectures
             or "Glm5NextForCausalLMNextN" in self.hf_config.architectures
             or "Glm5NextForConditionalGeneration" in self.hf_config.architectures
+            or "GlmLoopForConditionalGeneration" in self.hf_config.architectures
+            or "GlmLoopForConditionalGenerationNextN" in self.hf_config.architectures
         ):
             self.head_dim = (
                 self.hf_config.qk_nope_head_dim + self.hf_config.qk_rope_head_dim

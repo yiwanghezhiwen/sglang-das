@@ -2287,7 +2287,8 @@ class DeepseekV2AttentionMLA(
         self.kv_cache_dtype = get_model().kv_cache_dtype
 
         # NOTE modification to rope_scaling must be done early enough, b/c e.g. Indexer needs it
-        if rope_scaling:
+        is_mrope = bool(rope_scaling and "mrope_section" in rope_scaling)
+        if rope_scaling and not is_mrope:
             rope_scaling["rope_type"] = "deepseek_yarn"
 
         # For tensor parallel attention
@@ -2427,11 +2428,15 @@ class DeepseekV2AttentionMLA(
                 device=get_device().device,
             )
 
-            if rope_scaling and rope_scaling.get("apply_yarn_scaling", True):
+            if (
+                rope_scaling
+                and not is_mrope
+                and rope_scaling.get("apply_yarn_scaling", True)
+            ):
                 self.scaling = compute_mla_mscale_scaling(rope_scaling, self.scaling)
         else:
             self.rotary_emb = None
-        self.use_deepseek_yarn_rope = rope_scaling is not None
+        self.use_deepseek_yarn_rope = rope_scaling is not None and not is_mrope
 
         self.attn_mqa = RadixAttention(
             self.num_local_heads,
@@ -2569,7 +2574,15 @@ class DeepseekV2AttentionMLA(
         self.current_attention_backend = attention_backend
 
         handler = AttentionBackendRegistry.get_handler(attention_backend)
-        return resolve_rocm_forward_method(handler(self, forward_batch))
+        method = resolve_rocm_forward_method(handler(self, forward_batch))
+        if getattr(self, "loop_force_mla", False) and method in (
+            AttnForwardMethod.MHA,
+            AttnForwardMethod.MHA_ONE_SHOT,
+            AttnForwardMethod.MHA_CHUNKED_KV,
+            AttnForwardMethod.MHA_ROCM,
+        ):
+            method = resolve_rocm_forward_method(AttnForwardMethod.MLA)
+        return method
 
     def op_prepare(self, state):
         state.attn_intermediate_state = self.forward_prepare(
