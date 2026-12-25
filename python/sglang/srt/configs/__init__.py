@@ -25,7 +25,8 @@ from sglang.srt.configs.glm5_next import (
     Glm5VNextConfig,
 )
 from sglang.srt.configs.granitemoehybrid import GraniteMoeHybridConfig
-from sglang.srt.configs.hy_v4 import HYV4Config
+from sglang.srt.configs.hy_v4 import HYV4Config, HYV4VLConfig, HYV4VLVisionConfig
+from sglang.srt.configs.hy_v4_flash import HYV4FlashConfig, HYV4FlashTextConfig
 from sglang.srt.configs.inkling import (
     InklingAudioConfig,
     InklingMMConfig,
@@ -156,6 +157,10 @@ __all__ = [
     "GigaChat35Config",
     "GraniteMoeHybridConfig",
     "HYV4Config",
+    "HYV4VLConfig",
+    "HYV4VLVisionConfig",
+    "HYV4FlashConfig",
+    "HYV4FlashTextConfig",
     "MambaConfig",
     "Mamba2Config",
     "Lfm2Config",

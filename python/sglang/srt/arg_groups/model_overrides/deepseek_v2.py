@@ -46,6 +46,7 @@ def _dsa_dcp_overrides(cfg: Any) -> dict:
     "Glm5NextForCausalLM",
     "HYV4ForCausalLM",
     "HYV4ForCausalLMNextN",
+    "HYV4FlashForConditionalGeneration",
     "LongcatFlashForCausalLM",
     "LongcatFlashForCausalLMNextN",
     "Dots3NoteForCausalLM",

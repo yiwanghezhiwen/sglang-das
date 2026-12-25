@@ -697,7 +697,7 @@ def _dsa_kv_cache_dtype_default(view: Any) -> dict:
     _is_hcu = is_hcu()
     hcu_hyv4_fp8_sink = (
         _is_hcu
-        and hf_config.architectures[0] in ("HYV4ForCausalLM", "HYV4ForCausalLMNextN")
+        and hf_config.architectures[0] in ("HYV4ForCausalLM", "HYV4ForCausalLMNextN", "HYV4FlashForConditionalGeneration")
         and kv_cache_dtype == "fp8_e4m3"
     )
     if (
@@ -825,7 +825,7 @@ def _dsa_split_backend_resolution(view: Any) -> dict:
         _is_hcu = is_hcu()
         hcu_hyv4_fp8_sink = (
             _is_hcu
-            and model_arch in ("HYV4ForCausalLM", "HYV4ForCausalLMNextN")
+            and model_arch in ("HYV4ForCausalLM", "HYV4ForCausalLMNextN", "HYV4FlashForConditionalGeneration")
             and kv_cache_dtype == "fp8_e4m3"
         )
         backends = {
@@ -950,6 +950,7 @@ _DEEPSEEK_FAMILY_ARCHS = frozenset(
         "Glm5NextForCausalLM",
         "HYV4ForCausalLM",
         "HYV4ForCausalLMNextN",
+        "HYV4FlashForConditionalGeneration",
         "LongcatFlashForCausalLM",
         "LongcatFlashForCausalLMNextN",
         "Dots3NoteForCausalLM",

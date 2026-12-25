@@ -304,6 +304,7 @@ def handle_model_specific_adjustments(server_args: Any):
         "Glm5NextForCausalLM",
         "HYV4ForCausalLM",
         "HYV4ForCausalLMNextN",
+        "HYV4FlashForConditionalGeneration",
         "LongcatFlashForCausalLM",
         "Dots3NoteForCausalLM",
     ]:

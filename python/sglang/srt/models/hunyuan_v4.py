@@ -353,6 +353,40 @@ class HYV4HCHeadLayer(nn.Module):
         return output if norm is None else norm(output)
 
 
+HYV4_PACKED_MODULES_MAPPING = {"gate_up_proj": ["gate_proj", "up_proj"]}
+
+
+class HYV4RotaryAdapter(nn.Module):
+    def __init__(self, rope, mrope):
+        super().__init__()
+        self.rope = rope
+        self.mrope = mrope
+
+    @property
+    def cos_sin_cache(self):
+        return self.rope.cos_sin_cache
+
+    @property
+    def is_neox_style(self):
+        return self.rope.is_neox_style
+
+    def forward(self, positions, query, key):
+        if positions.ndim == 1:
+            return self.rope(positions, query, key)
+        rotated_query, rotated_key = self.mrope(
+            positions, query.flatten(1), key.flatten(1)
+        )
+        return rotated_query.view_as(query), rotated_key.view_as(key)
+
+
+def hyv4_mrope_rows_are_equal(forward_mode):
+    return (
+        forward_mode.is_decode()
+        or forward_mode.is_target_verify()
+        or forward_mode.is_draft_extend_v2()
+    )
+
+
 class HYV4Attention(DeepseekV2AttentionMLA):
     def __init__(
         self,

@@ -571,6 +571,13 @@ class DefaultPoolConfigurator(MemoryPoolConfigurator):
         cell_size += self._compute_qsa_cell_size(
             hf_config=model_config.hf_config, num_layers=num_layers
         )
+        if (
+            "HYV4FlashForConditionalGeneration"
+            in (getattr(model_config.hf_config, "architectures", None) or ())
+        ):
+            # Account for FlashIndexPool lazy raw-key BF16 buffers (12 DSA layers x 128 x 2B)
+            # plus MRopePositionStore (12B/tok) allocated after pool sizing.
+            cell_size += 12 * 128 * 2 + 12
         return cell_size
 
     @staticmethod
