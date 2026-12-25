@@ -608,6 +608,7 @@ class DeepseekSparseAttnBackend(
             1 if get_exec().deterministic.enable_deterministic_inference else 0
         )
         hf_config = model_runner.model_config.hf_config
+        self._hy4_flash = getattr(hf_config, "model_type", None) == "hy_v4_flash"
         self.use_dsa = is_deepseek_dsa(hf_config)
         assert self.use_dsa, "DSA backend only supports DeepSeek DSA"
         self.dsa_kv_cache_store_fp8 = (
@@ -2643,6 +2644,29 @@ class DeepseekSparseAttnBackend(
                     kv_cache = _cat([k, k_rope], dim=-1)
 
             if q_rope is not None:
+                if (
+                    self._hy4_flash
+                    and _is_hcu
+                    and dsa_impl == "flashmla_sparse"
+                    and forward_mode.is_target_verify()
+                ):
+                    from sglang.srt.layers.attention.dsa.hcu_hy4_split_mla import (
+                        can_use_hy4_split_mla,
+                        forward_hy4_split_mla,
+                    )
+
+                    if can_use_hy4_split_mla(
+                        q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                    ):
+                        return forward_hy4_split_mla(
+                            q_nope=q_nope,
+                            q_rope=q_rope,
+                            kv_cache=kv_cache,
+                            page_table_1=page_table_1,
+                            sm_scale=layer.scaling,
+                            v_head_dim=layer.v_head_dim,
+                            attn_sink=attn_sink,
+                        )
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             skip_reused_topk_sort = (
                 _is_hcu
@@ -2687,6 +2711,23 @@ class DeepseekSparseAttnBackend(
             )
         elif dsa_impl == "flashmla_kv":
             if q_rope is not None:
+                if self._hy4_flash and _is_hcu and forward_mode.is_target_verify():
+                    from sglang.srt.layers.attention.dsa.hcu_hy4_split_mla import (
+                        can_use_hy4_split_mla,
+                        forward_hy4_split_mla,
+                    )
+                    if can_use_hy4_split_mla(
+                        q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                    ):
+                        return forward_hy4_split_mla(
+                            q_nope=q_nope,
+                            q_rope=q_rope,
+                            kv_cache=kv_cache,
+                            page_table_1=page_table_1,
+                            sm_scale=layer.scaling,
+                            v_head_dim=layer.v_head_dim,
+                            attn_sink=attn_sink,
+                        )
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             return self._forward_flashmla_kv(
                 q_all=q_all,
@@ -2846,6 +2887,24 @@ class DeepseekSparseAttnBackend(
 
         if dsa_impl == "flashmla_sparse":
             if q_rope is not None:
+                if self._hy4_flash and _is_hcu:
+                    from sglang.srt.layers.attention.dsa.hcu_hy4_split_mla import (
+                        can_use_hy4_split_mla,
+                        forward_hy4_split_mla,
+                    )
+
+                    if can_use_hy4_split_mla(
+                        q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                    ):
+                        return forward_hy4_split_mla(
+                            q_nope=q_nope,
+                            q_rope=q_rope,
+                            kv_cache=kv_cache,
+                            page_table_1=page_table_1,
+                            sm_scale=layer.scaling,
+                            v_head_dim=layer.v_head_dim,
+                            attn_sink=attn_sink,
+                        )
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             return self._forward_flashmla_sparse(
                 q_all=q_all,
@@ -2869,6 +2928,23 @@ class DeepseekSparseAttnBackend(
             )
         elif dsa_impl == "flashmla_kv":
             if q_rope is not None:
+                if self._hy4_flash and _is_hcu:
+                    from sglang.srt.layers.attention.dsa.hcu_hy4_split_mla import (
+                        can_use_hy4_split_mla,
+                        forward_hy4_split_mla,
+                    )
+                    if can_use_hy4_split_mla(
+                        q_nope, q_rope, kv_cache, page_table_1, v_head_dim=layer.v_head_dim
+                    ):
+                        return forward_hy4_split_mla(
+                            q_nope=q_nope,
+                            q_rope=q_rope,
+                            kv_cache=kv_cache,
+                            page_table_1=page_table_1,
+                            sm_scale=layer.scaling,
+                            v_head_dim=layer.v_head_dim,
+                            attn_sink=attn_sink,
+                        )
                 q_all = concat_mla_absorb_q_general(q_nope, q_rope)
             return self._forward_flashmla_kv(
                 q_all=q_all,
@@ -3075,6 +3151,12 @@ class DeepseekSparseAttnBackend(
             # helpers keep them aligned); fall back to full-width compute if
             # they ever diverge.
             topk_length = None
+        if (
+            self._hy4_flash
+            and topk_length is not None
+            and page_table_1.shape[-1] < self.dsa_index_topk
+        ):
+            topk_length = topk_length.clamp(max=page_table_1.shape[-1])
 
         raw_sparse_prefill_fwd = None
         if _is_hcu and indices_are_sorted and sink_input is None:
@@ -3590,6 +3672,8 @@ class DeepseekSparseAttnBackend(
             kv_cache = quantize_k_cache(kv_cache)
 
         indices = page_table_1.unsqueeze(1)
+        if self._hy4_flash and indices.shape[-1] < self.dsa_index_topk:
+            indices = torch.nn.functional.pad(indices, (0, self.dsa_index_topk - indices.shape[-1]), value=-1)
         assert (
             indices.shape[-1] == self.dsa_index_topk
         )  # requirement of FlashMLA decode kernel
